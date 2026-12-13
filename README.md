@@ -7,11 +7,11 @@ No ESP32 on hand? Blips automatically detects if hardware is missing and launche
 ---
 
 ## Features
-- **First-Run API Key Setup:** Prompts you for your Google AI Studio API key on first launch and saves it locally in `~/.blips_key` (outside the repository folder).
+- **One-Word Terminal Launcher (`Blips`):** Includes `install.sh` so you can launch Blips from any folder simply by typing `Blips` (or `blips`).
+- **First-Run API Key Setup:** Accepts all valid Google AI Studio keys (`AIza...` and `AQ....`) on first launch and saves your key locally in `~/.blips_key` (outside the repository folder).
 - **Auto-ESP32 Detection & Virtual OLED Fallback:** Scans USB serial ports (`ttyACM*`, `ttyUSB*`, `COM*`) at startup. Streams `MOOD:x,y` commands to hardware if found, or opens a desktop OLED window automatically if unplugged.
 - **Multimodal Vision & Voice:** Captures webcam snapshots and microphone audio and sends both to Gemini for contextual, expressive responses.
 - **Neural Voice Output:** Speaks responses using `en-US-ChristopherNeural` via `edge-tts` (with automatic `espeak-ng` offline fallback).
-- **Short-Term Memory:** Remembers recent conversation turns for natural follow-up interactions.
 
 ---
 
@@ -24,9 +24,15 @@ cd BLIPS-AI
 pip install -r requirements.txt
 ```
 
-2. **Launch Blips:**
+2. **Install the `Blips` terminal shortcut:**
 ```bash
-python3 ai_vision_bridge.py
+bash install.sh
+source ~/.bashrc
+```
+
+3. **Launch Blips from anywhere:**
+```bash
+Blips
 ```
 On your first launch, the `BLIPS` banner appears followed immediately by:
 ```text
@@ -34,43 +40,37 @@ On your first launch, the `BLIPS` banner appears followed immediately by:
     Get a free key at: https://aistudio.google.com/apikey
 Enter your Google AI Studio API key:
 ```
-Paste your key and press **Enter**. Blips saves it locally to `~/.blips_key` so you will not be asked again on future runs (you can also pass `GEMINI_API_KEY="YOUR_KEY"` as an environment variable).
+Paste any valid Gemini API key (`AIza...` or `AQ....`) and press **Enter**. Blips saves it locally to `~/.blips_key` so you will not be asked again on future runs.
 
 ---
 
 ## Ubuntu / Debian / MX Linux Special Cases
 
-If you are running **Ubuntu 23.04 / 24.04+** or a modern Debian-based distro, handle these three OS-specific quirks:
-
 1. **`error: externally-managed-environment` when running `pip install`:**
-   Modern Ubuntu blocks global `pip` installs by default. Use a virtual environment inside the project folder:
+   Use a virtual environment inside the `BLIPS-AI` folder before running `install.sh` (the `Blips` launcher detects `venv/` automatically):
 ```bash
 sudo apt update && sudo apt install -y python3-venv
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
+bash install.sh
 ```
 
 2. **Missing system audio or OpenCV GUI libraries:**
-   Install `mpg123` (for neural voice playback), `libportaudio2` (for microphone recording), and `libgl1` (for the Virtual Desktop OLED window):
 ```bash
 sudo apt install -y mpg123 libportaudio2 libgl1
 ```
 
 3. **ESP32-S3 Serial Port Permission Denied (`/dev/ttyACM0` or `/dev/ttyUSB0`):**
-   - **Add your user to the `dialout` group**, then log out and log back in:
 ```bash
 sudo usermod -aG dialout $USER
-```
-   - **Ubuntu `brltty` conflict:** Ubuntu pre-installs the `brltty` braille service, which sometimes claims CH340/ESP32 USB-serial adapters and disconnects them immediately. If your ESP32 does not show up under `/dev/ttyUSB*` or `/dev/ttyACM*`, remove `brltty`:
-```bash
-sudo apt remove brltty
+sudo apt remove brltty   # Optional: fixes Ubuntu braille service claiming USB-serial ports
 ```
 
 ---
 
 ## Hardware Wiring (Optional)
-If running with physical hardware, flash `eyes.cpp` to an **ESP32-S3** (with `Adafruit GFX` and `Adafruit SH110X` libraries) and wire a **128x64 SH1106 I2C OLED** (`0x3C`) as follows:
+Flash `eyes.cpp` to an **ESP32-S3** (with `Adafruit GFX` and `Adafruit SH110X` libraries) and wire a **128x64 SH1106 I2C OLED** (`0x3C`):
 
 | OLED Pin | ESP32-S3 Pin |
 | :--- | :--- |

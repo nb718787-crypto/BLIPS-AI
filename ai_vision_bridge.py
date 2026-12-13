@@ -209,7 +209,11 @@ def get_api_key() -> str:
     print("[!] No Gemini API key configured yet.")
     print("    Get a free key at: https://aistudio.google.com/apikey")
     while True:
-        entered = input("Enter your Google AI Studio API key: ").strip()
+        try:
+            entered = input("Enter your Google AI Studio API key: ").strip()
+        except (KeyboardInterrupt, EOFError):
+            print("\nSetup cancelled.")
+            os._exit(0)
         if entered:
             with open(key_file, "w", encoding="utf-8") as kf:
                 kf.write(entered + "\n")
