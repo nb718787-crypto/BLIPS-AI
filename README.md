@@ -47,7 +47,7 @@ Paste any valid Gemini API key (`AIza...` or `AQ....`), or type `offline` to run
 
 ## Offline Mode (Local Ollama)
 
-Blips automatically falls back to local **Ollama** (`http://127.0.0.1:11434`) and `espeak-ng` if your internet disconnects, or you can run in pure offline mode anytime:
+Don't have a local AI installed yet? If you launch Blips in offline mode without Ollama installed, it safely alerts you instead of crashing—just run the setup commands below. **Once installed, `ai_vision_bridge.py` connects to Ollama (`http://127.0.0.1:11434`) and selects your local model automatically with zero configuration:**
 
 1. **Install Ollama and pull a local model:**
 ```bash

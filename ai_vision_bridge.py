@@ -241,28 +241,38 @@ class _HybridModels:
     def __init__(self, gemini_client):
         self._gemini = gemini_client
 
-    def _pick_ollama_model(self, has_images: bool) -> str:
+    def _json_envelope(self, reply_text: str, mood=None) -> str:
+        if not isinstance(mood, (list, tuple)) or len(mood) < 2:
+            mood = [0, 0]
+        return json.dumps({
+            "mood": [int(mood[0]), int(mood[1])],
+            "x": int(mood[0]),
+            "y": int(mood[1]),
+            "reply": reply_text,
+            "response": reply_text,
+            "text": reply_text,
+            "speech": reply_text,
+        })
+
+    def _get_ollama_models(self):
+        req = urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=2)
+        data = json.loads(req.read().decode("utf-8"))
+        return [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+
+    def _pick_ollama_model(self, names, has_images: bool) -> str:
         env_model = os.environ.get("OLLAMA_MODEL", "").strip()
         if env_model:
             return env_model
-        try:
-            req = urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=2)
-            data = json.loads(req.read().decode("utf-8"))
-            names = [m.get("name", "") for m in data.get("models", []) if m.get("name")]
-            if has_images:
-                for v in ("llava", "moondream", "llama3.2-vision", "minicpm-v"):
-                    for n in names:
-                        if v in n.lower():
-                            return n
-            for preferred in ("llama3.2:3b", "llama3.2", "llama3.1", "mistral", "gemma2", "qwen2.5"):
+        if has_images:
+            for v in ("llava", "moondream", "llama3.2-vision", "minicpm-v"):
                 for n in names:
-                    if preferred in n.lower():
+                    if v in n.lower():
                         return n
-            if names:
-                return names[0]
-        except Exception:
-            pass
-        return "llava" if has_images else "llama3.2:3b"
+        for preferred in ("llama3.2:3b", "llama3.2", "llama3.1", "mistral", "gemma2", "qwen2.5"):
+            for n in names:
+                if preferred in n.lower():
+                    return n
+        return names[0]
 
     def _extract_contents(self, contents):
         texts = []
@@ -300,23 +310,42 @@ class _HybridModels:
 
     def _call_ollama(self, contents, config=None):
         prompt, images_b64, has_audio = self._extract_contents(contents)
-        sys_inst = getattr(config, "system_instruction", None) if config is not None else None
-        if isinstance(sys_inst, (list, tuple)):
-            sys_inst = "\n".join(str(x) for x in sys_inst)
         if has_audio and not prompt:
             return SimpleNamespace(
-                text="MOOD:0,0\nI am in offline mode right now, so microphone audio is unavailable. Press t for text chat or v for camera vision."
+                text=self._json_envelope(
+                    "I am in offline mode right now, so microphone audio is unavailable. Press t for text chat or v for camera vision."
+                )
+            )
+        try:
+            installed_models = self._get_ollama_models()
+        except Exception:
+            return SimpleNamespace(
+                text=self._json_envelope(
+                    "No local Ollama server was found. Install Ollama and run ollama pull llama3.2:3b to chat offline."
+                )
+            )
+        if not installed_models:
+            return SimpleNamespace(
+                text=self._json_envelope(
+                    "Ollama is running, but no model is installed yet. Run ollama pull llama3.2:3b in your terminal."
+                )
             )
         if images_b64 and not prompt:
             prompt = "Describe what you see briefly and naturally."
-        model_name = self._pick_ollama_model(bool(images_b64))
+        model_name = self._pick_ollama_model(installed_models, bool(images_b64))
+        sys_inst = getattr(config, "system_instruction", None) if config is not None else None
+        if isinstance(sys_inst, (list, tuple)):
+            sys_inst = "\n".join(str(x) for x in sys_inst)
+        json_rule = 'Respond ONLY with valid JSON: {"mood": [0, 0], "reply": "your short spoken response"}'
+        full_system = f"{sys_inst}\n{json_rule}" if sys_inst else json_rule
+
         payload = {
             "model": model_name,
             "prompt": prompt or "Hello!",
+            "system": full_system,
+            "format": "json",
             "stream": False,
         }
-        if sys_inst:
-            payload["system"] = str(sys_inst)
         if images_b64:
             payload["images"] = images_b64
         req = urllib.request.Request(
@@ -328,13 +357,18 @@ class _HybridModels:
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
-                reply = (body.get("response") or "").strip()
-                if not reply:
-                    reply = "MOOD:0,0\nMy local Ollama model returned an empty response."
-                return SimpleNamespace(text=reply)
+                raw_reply = (body.get("response") or "").strip()
+                try:
+                    parsed = json.loads(raw_reply)
+                    reply_text = str(parsed.get("reply") or parsed.get("text") or parsed.get("response") or raw_reply)
+                    mood = parsed.get("mood", [0, 0])
+                except Exception:
+                    reply_text = raw_reply or "My local model returned an empty response."
+                    mood = [0, 0]
+                return SimpleNamespace(text=self._json_envelope(reply_text, mood))
         except Exception as exc:
             return SimpleNamespace(
-                text=f"MOOD:0,0\nI am offline and could not reach local Ollama ({exc}). Start it with ollama serve."
+                text=self._json_envelope(f"Offline Ollama request failed: {exc}")
             )
 
     def generate_content(self, model=None, contents=None, config=None, **kwargs):
@@ -485,7 +519,7 @@ def interact(use_mic: bool = False, text_prompt: str = None):
 
     contents.append(types.Content(role="user", parts=user_parts))
 
-    print("Sending to Google AI Studio..." if text_prompt else "Sending frame to Google AI Studio...")
+    print(f"Sending to local Ollama..." if str(API_KEY).upper() == "OFFLINE" else "Sending to Google AI Studio..." if text_prompt else f"Sending frame to local Ollama..." if str(API_KEY).upper() == "OFFLINE" else "Sending frame to Google AI Studio...")
     resp = None
     for m_id in [MODEL_ID, "gemini-2.5-flash-lite", "gemini-2.5-flash"]:
         try:
@@ -521,7 +555,7 @@ def interact(use_mic: bool = False, text_prompt: str = None):
 
 
 def brain_loop(stop_event: threading.Event):
-    print("Google AI Studio Bridge Online! (Auto-ESP32 Scanner + Virtual OLED Ready)")
+    print(f'{"Offline Local Ollama" if str(API_KEY).upper() == "OFFLINE" else "Google AI Studio"} Bridge Online! (Auto-ESP32 Scanner + Virtual OLED Ready)')
     send_face("IDLE", 0, 0)
 
     while not stop_event.is_set():
