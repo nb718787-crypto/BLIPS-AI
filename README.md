@@ -52,6 +52,8 @@ Don't have a local AI installed yet? If you launch Blips in offline mode without
 1. **Install Ollama and pull a local model:**
 ```bash
 curl -fsSL https://ollama.com/install.sh | sh
+# If your Linux distro doesn't auto-start services, start Ollama first:
+# nohup ollama serve >/tmp/ollama.log 2>&1 &
 ollama pull llama3.2:3b
 # Optional: pull a local vision model for offline camera mode ('v')
 ollama pull moondream
