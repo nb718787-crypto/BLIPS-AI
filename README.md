@@ -1,6 +1,6 @@
 # BLIPS-AI
 
-**BLIPS-AI** is an open-source desktop AI hardware companion pairing an **ESP32-S3** and **1.3" SH1106 OLED display** with a Python host bridge. It renders expressive animated eyes over serial while connecting **Google Gemini** vision and audio understanding with neural voice synthesis (`edge-tts`).
+**BLIPS-AI** is an open-source desktop AI hardware companion pairing an **ESP32-S3** and **1.3" SH1106 OLED display** with a Python host bridge. It renders expressive animated eyes over serial while connecting **Google Gemini** (with automatic local **Ollama** offline fallback) and neural voice synthesis (`edge-tts` + `espeak-ng`).
 
 No ESP32 on hand? Blips automatically detects if hardware is missing and launches a **Virtual Desktop OLED** simulator window so you can run the full AI companion on your computer immediately.
 
@@ -8,10 +8,10 @@ No ESP32 on hand? Blips automatically detects if hardware is missing and launche
 
 ## Features
 - **One-Word Terminal Launcher (`Blips`):** Includes `install.sh` so you can launch Blips from any folder simply by typing `Blips` (or `blips`).
-- **First-Run API Key Setup:** Accepts all valid Google AI Studio keys (`AIza...` and `AQ....`) on first launch and saves your key locally in `~/.blips_key` (outside the repository folder).
+- **Online + Offline Hybrid Brain:** Uses Google Gemini (`AIza...` and `AQ....` keys) when online, and automatically falls back to a local **Ollama** model (`llama3.2:3b` / `llava` / `moondream`) if internet drops or if launched in offline mode.
 - **Auto-ESP32 Detection & Virtual OLED Fallback:** Scans USB serial ports (`ttyACM*`, `ttyUSB*`, `COM*`) at startup. Streams `MOOD:x,y` commands to hardware if found, or opens a desktop OLED window automatically if unplugged.
 - **Multimodal Vision & Voice:** Captures webcam snapshots and microphone audio and sends both to Gemini for contextual, expressive responses.
-- **Neural Voice Output:** Speaks responses using `en-US-ChristopherNeural` via `edge-tts` (with automatic `espeak-ng` offline fallback).
+- **Neural + Offline Voice Output:** Speaks responses using `en-US-ChristopherNeural` via `edge-tts` with automatic `espeak-ng` offline speech fallback.
 
 ---
 
@@ -38,9 +38,30 @@ On your first launch, the `BLIPS` banner appears followed immediately by:
 ```text
 [!] No Gemini API key configured yet.
     Get a free key at: https://aistudio.google.com/apikey
-Enter your Google AI Studio API key:
+    Or type 'offline' (or press Enter) to run locally with Ollama.
+Enter Google AI Studio API key [or 'offline']:
 ```
-Paste any valid Gemini API key (`AIza...` or `AQ....`) and press **Enter**. Blips saves it locally to `~/.blips_key` so you will not be asked again on future runs.
+Paste any valid Gemini API key (`AIza...` or `AQ....`), or type `offline` to run locally without an API key. Your choice is saved in `~/.blips_key`.
+
+---
+
+## Offline Mode (Local Ollama)
+
+Blips automatically falls back to local **Ollama** (`http://127.0.0.1:11434`) and `espeak-ng` if your internet disconnects, or you can run in pure offline mode anytime:
+
+1. **Install Ollama and pull a local model:**
+```bash
+curl -fsSL https://ollama.com/install.sh | sh
+ollama pull llama3.2:3b
+# Optional: pull a local vision model for offline camera mode ('v')
+ollama pull moondream
+```
+
+2. **Force offline mode on any launch:**
+```bash
+BLIPS_OFFLINE=1 Blips
+```
+*(Note: Microphone audio recording requires online Gemini; in offline mode, use **`t`** for Text Chat or **`v`** for Vision Only.)*
 
 ---
 
@@ -56,9 +77,9 @@ pip install -r requirements.txt
 bash install.sh
 ```
 
-2. **Missing system audio or OpenCV GUI libraries:**
+2. **Missing system audio, offline speech, or OpenCV GUI libraries:**
 ```bash
-sudo apt install -y mpg123 libportaudio2 libgl1
+sudo apt install -y mpg123 espeak-ng libportaudio2 libgl1
 ```
 
 3. **ESP32-S3 Serial Port Permission Denied (`/dev/ttyACM0` or `/dev/ttyUSB0`):**
@@ -85,8 +106,8 @@ Flash `eyes.cpp` to an **ESP32-S3** (with `Adafruit GFX` and `Adafruit SH110X` l
 
 | Key | Mode | Description |
 | :--- | :--- | :--- |
-| **`ENTER`** | Vision + Mic | Records 4 seconds of voice + captures a webcam frame |
+| **`ENTER`** | Vision + Mic | Records 4 seconds of voice + captures a webcam frame (Online) |
 | **`v`** | Vision Only | Captures a webcam frame and comments on what it sees |
 | **`h`** | Hands-Free | Listens continuously and triggers automatically when you speak |
 | **`w`** | Auto-Watch | Periodically observes through the camera every 6 seconds |
-| **`t`** | Text Chat | Type messages directly in the terminal (no mic/camera needed) |
+| **`t`** | Text Chat | Type messages directly in the terminal (Online & Offline) |

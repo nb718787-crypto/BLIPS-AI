@@ -1,3 +1,8 @@
+import base64
+import io
+import json
+import urllib.request
+from types import SimpleNamespace
 import os, sys, time, json, struct, math, random, threading, subprocess, wave, tempfile
 from collections import deque
 import cv2
@@ -196,6 +201,8 @@ def print_banner():
 
 
 def get_api_key() -> str:
+    if os.environ.get("BLIPS_OFFLINE", "").strip().lower() in ("1", "true", "yes"):
+        return "OFFLINE"
     key_file = os.path.expanduser("~/.blips_key")
     env_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if env_key:
@@ -208,26 +215,153 @@ def get_api_key() -> str:
             return saved
     print("[!] No Gemini API key configured yet.")
     print("    Get a free key at: https://aistudio.google.com/apikey")
+    print("    Or type 'offline' (or press Enter) to run locally with Ollama.")
     while True:
         try:
-            entered = input("Enter your Google AI Studio API key: ").strip()
+            entered = input("Enter Google AI Studio API key [or 'offline']: ").strip()
         except (KeyboardInterrupt, EOFError):
             print("\nSetup cancelled.")
             os._exit(0)
-        if entered:
+        if not entered or entered.lower() == "offline":
             with open(key_file, "w", encoding="utf-8") as kf:
-                kf.write(entered + "\n")
+                kf.write("OFFLINE\n")
+            print("[+] Offline mode saved (using local Ollama).\n")
+            return "OFFLINE"
+        with open(key_file, "w", encoding="utf-8") as kf:
+            kf.write(entered + "\n")
+        try:
+            os.chmod(key_file, 0o600)
+        except Exception:
+            pass
+        print(f"Saved key locally to {key_file}\n")
+        return entered
+
+
+class _HybridModels:
+    def __init__(self, gemini_client):
+        self._gemini = gemini_client
+
+    def _pick_ollama_model(self, has_images: bool) -> str:
+        env_model = os.environ.get("OLLAMA_MODEL", "").strip()
+        if env_model:
+            return env_model
+        try:
+            req = urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=2)
+            data = json.loads(req.read().decode("utf-8"))
+            names = [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+            if has_images:
+                for v in ("llava", "moondream", "llama3.2-vision", "minicpm-v"):
+                    for n in names:
+                        if v in n.lower():
+                            return n
+            for preferred in ("llama3.2:3b", "llama3.2", "llama3.1", "mistral", "gemma2", "qwen2.5"):
+                for n in names:
+                    if preferred in n.lower():
+                        return n
+            if names:
+                return names[0]
+        except Exception:
+            pass
+        return "llava" if has_images else "llama3.2:3b"
+
+    def _extract_contents(self, contents):
+        texts = []
+        images_b64 = []
+        has_audio = False
+        items = contents if isinstance(contents, (list, tuple)) else [contents]
+        for item in items:
+            if item is None:
+                continue
+            if isinstance(item, str):
+                texts.append(item)
+                continue
+            if hasattr(item, "save") and hasattr(item, "mode"):
+                buf = io.BytesIO()
+                item.save(buf, format="JPEG")
+                images_b64.append(base64.b64encode(buf.getvalue()).decode("ascii"))
+                continue
+            inline = getattr(item, "inline_data", None)
+            if inline is not None:
+                mime = getattr(inline, "mime_type", "") or ""
+                raw = getattr(inline, "data", None)
+                if raw:
+                    b64_str = raw if isinstance(raw, str) else base64.b64encode(raw).decode("ascii")
+                    if mime.startswith("image/"):
+                        images_b64.append(b64_str)
+                    elif mime.startswith("audio/"):
+                        has_audio = True
+                continue
+            part_text = getattr(item, "text", None)
+            if isinstance(part_text, str):
+                texts.append(part_text)
+                continue
+            texts.append(str(item))
+        return "\n".join(texts).strip(), images_b64, has_audio
+
+    def _call_ollama(self, contents, config=None):
+        prompt, images_b64, has_audio = self._extract_contents(contents)
+        sys_inst = getattr(config, "system_instruction", None) if config is not None else None
+        if isinstance(sys_inst, (list, tuple)):
+            sys_inst = "\n".join(str(x) for x in sys_inst)
+        if has_audio and not prompt:
+            return SimpleNamespace(
+                text="MOOD:0,0\nI am in offline mode right now, so microphone audio is unavailable. Press t for text chat or v for camera vision."
+            )
+        if images_b64 and not prompt:
+            prompt = "Describe what you see briefly and naturally."
+        model_name = self._pick_ollama_model(bool(images_b64))
+        payload = {
+            "model": model_name,
+            "prompt": prompt or "Hello!",
+            "stream": False,
+        }
+        if sys_inst:
+            payload["system"] = str(sys_inst)
+        if images_b64:
+            payload["images"] = images_b64
+        req = urllib.request.Request(
+            "http://127.0.0.1:11434/api/generate",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                reply = (body.get("response") or "").strip()
+                if not reply:
+                    reply = "MOOD:0,0\nMy local Ollama model returned an empty response."
+                return SimpleNamespace(text=reply)
+        except Exception as exc:
+            return SimpleNamespace(
+                text=f"MOOD:0,0\nI am offline and could not reach local Ollama ({exc}). Start it with ollama serve."
+            )
+
+    def generate_content(self, model=None, contents=None, config=None, **kwargs):
+        if self._gemini is not None:
             try:
-                os.chmod(key_file, 0o600)
-            except Exception:
-                pass
-            print(f"Saved key locally to {key_file}\n")
-            return entered
+                return self._gemini.models.generate_content(
+                    model=model, contents=contents, config=config, **kwargs
+                )
+            except Exception as exc:
+                print(f"[Offline Fallback] Gemini unreachable ({exc.__class__.__name__}), switching to local Ollama...")
+        else:
+            print("[Offline Mode] Using local Ollama...")
+        return self._call_ollama(contents, config=config)
+
+
+class HybridAIClient:
+    def __init__(self, api_key: str):
+        if api_key and api_key.upper() != "OFFLINE":
+            self._gemini = genai.Client(api_key=api_key)
+        else:
+            self._gemini = None
+        self.models = _HybridModels(self._gemini)
 
 
 print_banner()
 API_KEY = get_api_key()
-client = genai.Client(api_key=API_KEY)
+client = HybridAIClient(api_key=API_KEY)
 memory = deque(maxlen=6)
 
 ser, detected_port = find_and_connect_esp32(BAUD_RATE)
