@@ -63,6 +63,11 @@ ollama pull moondream
 ```bash
 BLIPS_OFFLINE=1 Blips
 ```
+
+**What's New in Offline Mode:**
+- **Dedicated Offline Home Panel:** Launching in offline mode displays a streamlined menu with **`t`** (Text Chat) and **`m`** (Switch Model) instead of online microphone options.
+- **One-Key Model Switching (`m`):** Toggle directly between **`llama3.2:3b`** (fast text chat) and **`moondream`** (local webcam vision, unlocking **`v`** for Vision Only).
+- *(Microphone audio modes `ENTER` and `h` remain online-only.)*
 *(Note: Microphone audio recording requires online Gemini; in offline mode, use **`t`** for Text Chat or **`v`** for Vision Only.)*
 
 ---

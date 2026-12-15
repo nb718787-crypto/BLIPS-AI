@@ -16,6 +16,73 @@ from google.genai import types
 
 
 import signal as _sig, sys as _sys
+
+_BLIPS_OFFLINE_CHOICE = "llama"
+
+def _is_offline_mode():
+    import os as _os
+    return (
+        _os.environ.get("BLIPS_OFFLINE") == "1"
+        or str(globals().get("API_KEY", "")).strip().upper() == "OFFLINE"
+    )
+
+def _installed_ollama_models():
+    import json as _json, urllib.request as _req
+    try:
+        with _req.urlopen("http://127.0.0.1:11434/api/tags", timeout=2) as resp:
+            data = _json.loads(resp.read().decode("utf-8"))
+        return [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+    except Exception:
+        return []
+
+def _resolve_offline_model(default_model):
+    installed = _installed_ollama_models()
+    target = "moondream" if _BLIPS_OFFLINE_CHOICE == "moondream" else "llama"
+    for name in installed:
+        if target in name.lower():
+            return name
+    return default_model
+
+def _install_offline_home_menu():
+    import builtins as _bi
+    _orig_input = _bi.input
+    if getattr(_orig_input, "_blips_menu_patched", False):
+        return
+
+    def _wrapped_input(prompt=""):
+        if _is_offline_mode() and "Vision + Mic" in str(prompt) and "[t] = Text chat" in str(prompt):
+            global _BLIPS_OFFLINE_CHOICE
+            while True:
+                active_label = _resolve_offline_model(
+                    "moondream" if _BLIPS_OFFLINE_CHOICE == "moondream" else "llama3.2:3b"
+                )
+                choice = _orig_input(
+                    f"\n[t] = Text chat | [m] = Switch model (Active: {active_label} | llama / moondream): "
+                ).strip().lower()
+                if choice == "t":
+                    return "t"
+                if choice == "m":
+                    installed = _installed_ollama_models()
+                    if _BLIPS_OFFLINE_CHOICE == "llama":
+                        if any("moondream" in m.lower() for m in installed):
+                            _BLIPS_OFFLINE_CHOICE = "moondream"
+                            print(f"Switched offline model to: {_resolve_offline_model('moondream')}")
+                        else:
+                            print("moondream is not installed yet. Run 'ollama pull moondream' first (staying on llama).")
+                    else:
+                        _BLIPS_OFFLINE_CHOICE = "llama"
+                        print(f"Switched offline model to: {_resolve_offline_model('llama3.2:3b')}")
+                    continue
+                if choice == "v" and _BLIPS_OFFLINE_CHOICE == "moondream":
+                    return "v"
+                print("Offline mode: press [t] for Text chat or [m] to switch between llama and moondream.")
+        return _orig_input(prompt)
+
+    _wrapped_input._blips_menu_patched = True
+    _bi.input = _wrapped_input
+
+_install_offline_home_menu()
+
 def _clean_sigint(signum, frame):
     _sys.stdout.write("\n")
     _sys.stdout.flush()
@@ -426,7 +493,7 @@ class _HybridModels:
         full_system = f"{identity_lock}\n{sys_inst}\n\n{json_rule}"
 
         payload = {
-            "model": model_name,
+            "model": _resolve_offline_model(model_name),
             "prompt": prompt or "Hello!",
             "system": full_system,
             "format": "json",
