@@ -13,6 +13,63 @@ import sounddevice as sd
 from google import genai
 from google.genai import types
 
+
+
+import signal as _sig, sys as _sys
+def _clean_sigint(signum, frame):
+    _sys.stdout.write("\n")
+    _sys.stdout.flush()
+    _sig.default_int_handler(signum, frame)
+_sig.signal(_sig.SIGINT, _clean_sigint)
+
+def _enable_v1beta_fallback():
+    try:
+        from google import genai as _g
+        _orig_client = _g.Client
+        if getattr(_orig_client, "_blips_patched", False):
+            return
+
+        def _wrapped_client(*args, **kwargs):
+            kwargs.setdefault("http_options", {"api_version": "v1beta"})
+            c = _orig_client(*args, **kwargs)
+            _orig_gen = c.models.generate_content
+
+            def _safe_gen(*g_args, **g_kwargs):
+                try:
+                    return _orig_gen(*g_args, **g_kwargs)
+                except Exception as exc:
+                    if "Developer instruction is not enabled" not in str(exc):
+                        raise
+                    cfg = g_kwargs.get("config")
+                    sys_inst = getattr(cfg, "system_instruction", None) if cfg is not None else None
+                    if not sys_inst:
+                        raise
+                    if isinstance(sys_inst, (list, tuple)):
+                        sys_inst = "\n".join(str(x) for x in sys_inst)
+                    try:
+                        cfg.system_instruction = None
+                    except Exception:
+                        g_kwargs.pop("config", None)
+                    contents = g_kwargs.get("contents")
+                    prefix = f"Instructions:\n{sys_inst}\n\nUser input:"
+                    if isinstance(contents, list):
+                        g_kwargs["contents"] = [prefix] + contents
+                    elif contents is not None:
+                        g_kwargs["contents"] = [prefix, contents]
+                    else:
+                        g_kwargs["contents"] = prefix
+                    return _orig_gen(*g_args, **g_kwargs)
+
+            c.models.generate_content = _safe_gen
+            return c
+
+        _wrapped_client._blips_patched = True
+        _g.Client = _wrapped_client
+    except Exception:
+        pass
+
+_enable_v1beta_fallback()
+
 API_KEY = os.environ.get("GEMINI_API_KEY") or "PASTE_YOUR_GEMINI_API_KEY_HERE"
 MODEL_ID = "gemini-3.5-flash-lite"
 BAUD_RATE = 115200
@@ -241,13 +298,22 @@ class _HybridModels:
     def __init__(self, gemini_client):
         self._gemini = gemini_client
 
-    def _json_envelope(self, reply_text: str, mood=None) -> str:
-        if not isinstance(mood, (list, tuple)) or len(mood) < 2:
-            mood = [0, 0]
+    def _json_envelope(self, reply_text: str, mood="HAPPY", x=0, y=0) -> str:
+        if isinstance(mood, (list, tuple)):
+            if len(mood) >= 2:
+                x, y = mood[0], mood[1]
+            mood = "HAPPY"
+        mood_str = str(mood or "HAPPY").strip().upper()
+        if mood_str not in ("HAPPY", "IDLE", "THINKING", "SURPRISED", "ANGRY", "SAD"):
+            mood_str = "HAPPY"
+        try:
+            xi, yi = int(x), int(y)
+        except Exception:
+            xi, yi = 0, 0
         return json.dumps({
-            "mood": [int(mood[0]), int(mood[1])],
-            "x": int(mood[0]),
-            "y": int(mood[1]),
+            "mood": mood_str,
+            "x": xi,
+            "y": yi,
             "reply": reply_text,
             "response": reply_text,
             "text": reply_text,
@@ -333,11 +399,31 @@ class _HybridModels:
         if images_b64 and not prompt:
             prompt = "Describe what you see briefly and naturally."
         model_name = self._pick_ollama_model(installed_models, bool(images_b64))
-        sys_inst = getattr(config, "system_instruction", None) if config is not None else None
+        sys_inst = None
+        if isinstance(config, dict):
+            sys_inst = config.get("system_instruction")
+        elif config is not None:
+            sys_inst = getattr(config, "system_instruction", None)
+        if not sys_inst:
+            for gname in ("SYSTEM_INSTRUCTION", "SYSTEM_PROMPT", "BLIPS_PROMPT", "PERSONA"):
+                val = globals().get(gname)
+                if isinstance(val, str) and val.strip():
+                    sys_inst = val.strip()
+                    break
         if isinstance(sys_inst, (list, tuple)):
             sys_inst = "\n".join(str(x) for x in sys_inst)
-        json_rule = 'Respond ONLY with valid JSON: {"mood": [0, 0], "reply": "your short spoken response"}'
-        full_system = f"{sys_inst}\n{json_rule}" if sys_inst else json_rule
+        if not sys_inst:
+            sys_inst = (
+                "You are Blips, a witty, expressive desktop AI hardware companion living on an ESP32-S3 with an animated OLED face. "
+                "Your name is Blips. Keep replies short, punchy, and full of personality."
+            )
+        json_rule = (
+            'Respond ONLY with valid JSON: '
+            '{"mood": "HAPPY", "x": 0, "y": 0, "reply": "your short spoken response"} '
+            '(mood must be one of HAPPY, IDLE, THINKING, SURPRISED, ANGRY; x and y are eye gaze coordinates from -10 to 10).'
+        )
+        identity_lock = "STRICT IDENTITY RULE: Your name is ALWAYS Blips (never Nova or any other name). You are Blips, an ESP32-S3 OLED desktop AI companion."
+        full_system = f"{identity_lock}\n{sys_inst}\n\n{json_rule}"
 
         payload = {
             "model": model_name,
@@ -361,11 +447,13 @@ class _HybridModels:
                 try:
                     parsed = json.loads(raw_reply)
                     reply_text = str(parsed.get("reply") or parsed.get("text") or parsed.get("response") or raw_reply)
-                    mood = parsed.get("mood", [0, 0])
+                    mood = parsed.get("mood", "HAPPY")
+                    x = parsed.get("x", 0)
+                    y = parsed.get("y", 0)
                 except Exception:
                     reply_text = raw_reply or "My local model returned an empty response."
-                    mood = [0, 0]
-                return SimpleNamespace(text=self._json_envelope(reply_text, mood))
+                    mood, x, y = "HAPPY", 0, 0
+                return SimpleNamespace(text=self._json_envelope(reply_text, mood, x, y))
         except Exception as exc:
             return SimpleNamespace(
                 text=self._json_envelope(f"Offline Ollama request failed: {exc}")
